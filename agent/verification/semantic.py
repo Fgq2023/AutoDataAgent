@@ -43,7 +43,7 @@ def no_row_growth(out: "Artifact", inputs: list["Artifact"],
                   params: dict[str, Any], run_dir: str | Path) -> CheckResult:
     label = f"semantic:no_row_growth:{out.artifact_id}"
     if not inputs:
-        return CheckResult(label, True, "no input to compare — skipped")
+        return CheckResult(label, False, "no input to compare", "not_covered")
     try:
         n_out = out.meta.get("n_rows")
         if n_out is None:
@@ -70,7 +70,7 @@ def non_negative(out: "Artifact", inputs: list["Artifact"],
     if not cols:
         cols = list(df.select_dtypes("number").columns)
     if not cols:
-        return CheckResult(label, True, "no numeric columns — skipped")
+        return CheckResult(label, False, "no numeric columns", "not_covered")
     bad = {c: int((df[c] < 0).sum()) for c in cols if (df[c] < 0).any()}
     ok = not bad
     detail = "all non-negative" if ok else f"negative values: {bad}"

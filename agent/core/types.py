@@ -246,6 +246,19 @@ class CheckResult:
     name: str
     passed: bool
     detail: str = ""
+    status: str = ""
+
+    def __post_init__(self):
+        if not self.status:
+            self.status = "passed" if self.passed else "failed"
+        if self.status not in {"passed", "failed", "not_covered", "checker_error", "legacy"}:
+            raise ValueError("invalid check status")
+        if self.status != "legacy":
+            self.passed = self.status == "passed"
+
+    @classmethod
+    def from_dict(cls, data):
+        return cls(**{**data, "status": data.get("status", "legacy")})
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -259,7 +272,8 @@ class Verdict:
     checks: list[CheckResult] = field(default_factory=list)
 
     def failed_checks(self) -> list[CheckResult]:
-        return [c for c in self.checks if not c.passed]
+        return [c for c in self.checks if c.status in ("failed", "checker_error")
+                or c.status == "legacy" and not c.passed]
 
     def to_dict(self) -> dict[str, Any]:
         return {"ok": self.ok, "checks": [c.to_dict() for c in self.checks]}

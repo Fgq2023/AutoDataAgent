@@ -19,6 +19,7 @@ class TaskSpec:
     questions: dict[str, str] = field(default_factory=dict)
     answers: dict[str, str] = field(default_factory=dict)
     output_columns: dict[str, list[str]] = field(default_factory=dict)
+    allow_empty: list[str] = field(default_factory=list)
 
     field_mapping: dict[str, str] = field(default_factory=dict)
     time_range: dict[str, str] = field(default_factory=dict)
@@ -33,6 +34,8 @@ class TaskSpec:
 
         if not nonempty(self.goal):
             raise ValueError("TaskSpec requires a goal")
+        if not isinstance(self.allow_empty, list) or not all(map(nonempty, self.allow_empty)):
+            raise ValueError("allow_empty must list artifact names")
         if not isinstance(self.sources, list) or not all(map(nonempty, self.sources)):
             raise ValueError("sources must be a list of paths relative to data-root")
         for mapping in (self.questions, self.answers, self.field_mapping, self.time_range, self.metrics, self.cleaning_rules):

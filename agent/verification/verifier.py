@@ -23,12 +23,20 @@ if TYPE_CHECKING:  # pragma: no cover
 
 
 class Verifier:
-    def __init__(self, registry, task_contracts=None):
+    def __init__(self, registry, task_contracts=None, allow_empty=None):
         self.registry = registry
         self.task_contracts = task_contracts or []
+        self.allow_empty = set(allow_empty or [])
 
     def verify(self, step: Step, result: StepResult,
                state: "StateManager") -> Verdict:
+        try:
+            return self._verify(step, result, state)
+        except Exception as exc:
+            return Verdict(False, [CheckResult('verification:exception', False,
+                                               f'{type(exc).__name__}: {exc}', 'checker_error')])
+
+    def _verify(self, step, result, state):
         try:
             tool = self.registry[step.tool]
         except KeyError:
@@ -56,7 +64,8 @@ class Verifier:
                     CheckResult(f"schema:{aid}", False, str(exc))
                 )
                 continue
-            checks.append(check_artifact(art, state.run_dir, expected_kind, step.output_columns))
+            checks.append(check_artifact(art, state.run_dir, expected_kind, step.output_columns,
+                                         allow_empty=art.name in self.allow_empty))
 
         if any(not c.passed for c in checks):
             return Verdict(False, checks)
@@ -66,9 +75,15 @@ class Verifier:
             inputs = self._resolved_inputs(step, tool, state)
             for aid in result.outputs:
                 art = state.artifact(aid)
-                checks.extend(
-                    run_rules(tool.semantic_rules, art, inputs, state.run_dir)
-                )
+                rules = [rule for rule in tool.semantic_rules
+                         if not (art.name in self.allow_empty and rule['name'] == 'row_count_positive')]
+                checks.extend(run_rules(rules, art, inputs, state.run_dir))
+                if not rules:
+                    checks.append(CheckResult('semantic:coverage', False,
+                                              'No applicable tool semantic rules', 'not_covered'))
+        else:
+            checks.append(CheckResult('semantic:coverage', False,
+                                      'Semantic verification not requested', 'not_covered'))
 
         from agent.verification.task import check_contract
         for contract in self.task_contracts:
@@ -81,7 +96,7 @@ class Verifier:
             for contract in self.task_contracts:
                 if contract["artifact"] == art.name:
                     checks.append(check_contract(contract, art, state.run_dir))
-        return Verdict(all(c.passed for c in checks), checks)
+        return Verdict(not any(c.status in ('failed', 'checker_error') for c in checks), checks)
 
     # ------------------------------------------------------------------ #
     def _resolved_inputs(self, step: Step, tool, state: "StateManager") -> list[Any]:

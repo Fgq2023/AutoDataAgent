@@ -167,6 +167,12 @@ function renderEvents() {
   $("events").replaceChildren();
   for (const event of eventHistory.filter((item) => item.event in eventNames)) {
     const element = node("div", undefined, "event");
+    if (event.event === "verification") {
+      const labels = {passed:"通过",failed:"失败",not_covered:"未覆盖",checker_error:"检查器错误",legacy:"旧记录，覆盖未知"};
+      const checks = event.payload.checks || [];
+      element.append(node("p", checks.map((check) => check.name + "：" +
+        (labels[check.status || "legacy"] || "未知状态")).join("；")));
+    }
     element.append(node("strong", eventNames[event.event] + " · " + (event.payload.step_id || "") + " · " + event.ts),
       node("pre", JSON.stringify(event.payload, null, 2)));
     $("events").append(element);

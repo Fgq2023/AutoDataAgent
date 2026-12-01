@@ -36,7 +36,7 @@ class LoadDataTool(Tool):
         suffix = Path(source).suffix.lower()
 
         if suffix == ".xlsx":
-            df = pd.read_excel(source)
+            df = pd.read_excel(source, dtype=object).infer_objects()
         elif suffix == ".json":
             records = json.loads(Path(source).read_text(encoding="utf-8-sig"))
             if not isinstance(records, list) or not all(isinstance(row, dict) for row in records):

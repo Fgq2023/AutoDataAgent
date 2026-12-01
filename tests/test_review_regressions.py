@@ -71,6 +71,22 @@ def test_unselected_bad_json_is_recorded_not_fatal(data_root, outputs_root):
 from tests.test_tools import ctx
 
 
+def test_excel_text_ids_survive_profile_and_loading(ctx, tmp_path):
+    from agent.core.context import profile_data_sources
+    root = tmp_path / 'excel_sources'
+    root.mkdir()
+    source = root / 'catalog.xlsx'
+    pd.DataFrame({'customer_id': ['001', '1'], 'amount': [12, 8]}).to_excel(source, index=False)
+    profile = profile_data_sources(root).profiles[0]
+    assert profile.schema['columns'][0]['dtype'] in ('object', 'str', 'string')
+    spec = get_tool('load_data').run({'source': str(source), 'name': 'excel_ids'}, ctx)[0]
+    art = _FakeArtifact('excel_ids', spec.path)
+    art.meta = spec.meta
+    frame = read_df(ctx.run_dir, art)
+    assert list(frame.customer_id) == ['001', '1']
+    assert frame.amount.sum() == 20
+
+
 def test_text_ids_survive_python_execution(ctx):
     spec = write_df_artifact(ctx.run_dir, "python_codes", pd.DataFrame({"code": ["001", "1"], "amount": [12, 8]}))
     art = _FakeArtifact("python_codes", spec.path)

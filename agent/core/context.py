@@ -23,7 +23,7 @@ def _profile_csv_xlsx(path: Path) -> DataProfile:
     if path.suffix.lower() == ".csv":
         df = pd.read_csv(path)
     else:
-        df = pd.read_excel(path)  # requires openpyxl
+        df = pd.read_excel(path, dtype=object).infer_objects()  # preserve typed Excel text IDs
 
     issues: list[str] = []
     n_missing = int(df.isna().sum().sum())

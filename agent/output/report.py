@@ -133,7 +133,9 @@ class ReportTool(Tool):
         for event in ctx.verification_events:
             status = "通过" if event["ok"] else "失败"
             checks = event.get("checks", [])
-            detail = ", ".join(check["name"] for check in checks)
+            if event['ok'] and any(check.get('status') == 'not_covered' for check in checks):
+                status = "已执行检查通过；含未覆盖项"
+            detail = ", ".join(check["name"] + ":" + check.get("status", "legacy") for check in checks)
             if not checks:
                 status = "未覆盖"
             lines.append(f"- {event['step_id']}（尝试 {event['attempt']}） {status} {detail}")

@@ -45,6 +45,7 @@ POLICIES: dict[str, list[RecoveryAction]] = {
     "dependency": [RecoveryAction.REPLAN],
     "execution": [RecoveryAction.RETRY, RecoveryAction.REPLAN],
     "verify": [RecoveryAction.RETRY, RecoveryAction.REPLAN],
+    "checker_error": [RecoveryAction.FAIL],
 }
 
 

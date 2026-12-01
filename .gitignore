@@ -14,6 +14,10 @@ venv/
 # Agent run outputs (regenerable)
 outputs/
 
+# Temporary files produced while preparing the midterm materials
+/.chart-data-*/
+~$*
+
 # Editors / OS
 .idea/
 .vscode/
