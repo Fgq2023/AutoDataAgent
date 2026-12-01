@@ -1,5 +1,25 @@
 # AutoDataAgent
 
+Current roadmap and task status: [execution roadmap](docs/execution-roadmap-2026-11-12.md)
+and [reliability evidence ledger](docs/reliability-progress-2026-11-12.md).
+The [P3 live experiment](docs/p3-representative-evaluation.md) completed sixteen
+synthetic functional attempts (14/16), with separate corrected-version diagnostics.
+The [midterm candidate report](docs/midterm/candidate-report-2026-11-12.md),
+[presentation](docs/midterm/AutoDataAgent-midterm-candidate-r2.pptx) and
+[submission readiness ledger](docs/midterm/contribution-and-readiness.md) are available.
+Historical milestone documents describe their recorded versions, not current completion.
+
+Evaluation now compares final tables with frozen answers using a grader independent
+of runtime verification. `python scripts/audit_references.py` independently checks
+the prepared answers with SQLite; `python scripts/regrade_history.py` re-scores the
+preserved M1 outputs without model calls. Both require the local prepared evidence.
+Human reference review remains pending.
+
+Verification records distinguish `passed`, `failed`, `not_covered`, and
+`checker_error`. Uncovered business meaning is not an assertion of correctness.
+TaskSpec can explicitly allow a zero-row result for named artifacts, for example
+`"allow_empty": ["answer"]`; the default continues to reject empty results.
+
 **An autonomous AI agent system for complex data tasks** — HKUST-GZ DSAA4591
 Final Year Project (2026–2027).
 

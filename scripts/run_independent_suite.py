@@ -17,21 +17,28 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from agent.core.config import AgentConfig
 from agent.core.orchestrator import Orchestrator
-from agent.core.types import Artifact
 from agent.llm.client import LLMClient
 from agent.planning.llm_planner import LLMPlanner
 from agent.planning.replanner import FeedbackReplanner
 from agent.state.manager import StateManager
 from agent.tools import REGISTRY
-from agent.verification.task import check_contract
+from scripts.independent_grader import grade_table, GradingReferenceError
 
 
 class StrictPlanner(LLMPlanner):
     label = "independent-live-strict"
 
     def plan(self, goal, ctx):
-        graph = self._ask(goal, ctx)
-        self._validate(graph)
+        try:
+            graph = self._ask(goal, ctx)
+        except (ValueError, KeyError, TypeError) as exc:
+            exc.evaluation_stage = 'plan_parse'
+            raise
+        try:
+            self._validate(graph)
+        except ValueError as exc:
+            exc.evaluation_stage = 'plan_validation'
+            raise
         return graph
 
 
@@ -119,20 +126,31 @@ def main():
         contracts = json.loads((base / "grader_only" / (task["task_id"] + ".contract.json")).read_text(encoding="utf-8"))
         config = AgentConfig(data_root=str(base / task["data_root"]), outputs_root=str(output / f"{task['task_id']}_r{repeat}"), mode="llm", sandbox_backend=args.sandbox_backend, task_contracts=contracts if args.provide_contracts else [])
         item = {"task_id": task["task_id"], "repeat": repeat, "attempt_index": index, "answer_correct": False}
+        item['reference_sha256'] = hashlib.sha256((base / 'grader_only' / (task['task_id'] + '.csv')).read_bytes()).hexdigest()
+        item['contract_sha256'] = hashlib.sha256((base / 'grader_only' / (task['task_id'] + '.contract.json')).read_bytes()).hexdigest()
         try:
             summary = Orchestrator(StrictPlanner(client), FeedbackReplanner(client), REGISTRY, StateManager.new_run, config).run(task["question"])
             item["summary"] = summary.to_dict()
             if summary.status != "finished":
-                item["failure_stage"] = "execution_or_verification"
+                trace = json.loads(Path(summary.trace_path).read_text(encoding='utf8'))
+                failures = [e['payload'] for e in trace if e['event'] == 'step_attempt_failed']
+                category = failures[-1].get('classification') if failures else None
+                item["failure_stage"] = {'verify': 'verification', 'checker_error': 'checker_error',
+                                         'execution': 'tool_execution', 'timeout': 'tool_timeout',
+                                         'dependency': 'tool_dependency'}.get(category, 'stopped_or_budget')
             else:
                 art = next((a for a in reversed(summary.artifacts) if a["name"] == task["artifact"] and a["valid"]), None)
                 if art is None:
                     raise ValueError("required final answer artifact missing")
-                verdict = check_contract(contracts[0], Artifact(art["artifact_id"], art["name"], art["kind"], art["path"]), summary.run_dir)
-                item["answer_correct"] = verdict.passed and bool(summary.report_path)
-                item["grade"] = {"passed": verdict.passed, "detail": verdict.detail}
+                verdict = grade_table(Path(summary.run_dir) / art['path'],
+                                      base / 'grader_only' / (task['task_id'] + '.csv'), contracts[0])
+                item["answer_correct"] = verdict['passed'] and bool(summary.report_path) and Path(summary.report_path).is_file()
+                item["grade"] = verdict
                 if not item["answer_correct"]:
                     item["failure_stage"] = "answer_or_report"
+        except GradingReferenceError as exc:
+            item['failure_stage'] = 'evaluation_error'
+            item['error'] = str(exc)
         except RequestBudgetExceeded as exc:
             item["failure_stage"] = "request_budget"
             item["error"] = str(exc)
@@ -141,6 +159,7 @@ def main():
         except Exception as exc:
             item["error"] = f"{type(exc).__name__}: {exc}".replace(client.api_key, "[REDACTED]")
             item["failure_stage"] = "model_transport" if (isinstance(exc, (TimeoutError, ConnectionError)) or isinstance(exc.__cause__, URLError) and not isinstance(exc.__cause__, HTTPError)) or "LLM unreachable" in str(exc) else "planning_or_runtime"
+            item['failure_stage'] = getattr(exc, 'evaluation_stage', item['failure_stage'])
         if client.provider_stop:
             item["failure_stage"] = client.provider_stop
         item["model_calls"] = len(client.calls)
@@ -151,7 +170,7 @@ def main():
         if not item["answer_correct"] and client.total >= client.batch_limit:
             item["batch_budget_exhausted"] = True
         payload["next_offset"] = index + 1 if index + 1 < len(attempts) else None
-        if client.provider_stop or item.get("failure_stage") == "cancelled":
+        if client.provider_stop or item.get("failure_stage") in ("cancelled", "evaluation_error"):
             payload["stop_reason"] = item["failure_stage"]
         elif client.total >= client.batch_limit and payload["next_offset"] is not None:
             payload["stop_reason"] = "batch_request_limit"
@@ -159,8 +178,11 @@ def main():
         payload["batch_requests_used"] = client.total
         payload["sandbox_backend"] = args.sandbox_backend
         payload["source_sha256"] = code_hashes
+        payload['grader_sha256'] = hashlib.sha256((ROOT / 'scripts/independent_grader.py').read_bytes()).hexdigest()
         payload["metrics"] = {"tasks": len(results), "correct": sum(r["answer_correct"] for r in results),
-                              "wrong_accepts": sum(r.get("summary", {}).get("status") == "finished" and not r["answer_correct"] for r in results),
+                              "wrong_accepts": sum(r.get("summary", {}).get("status") == "finished" and not r["answer_correct"]
+                                                   and r.get('failure_stage') != 'evaluation_error' for r in results),
+                              "evaluation_errors": sum(r.get('failure_stage') == 'evaluation_error' for r in results),
                               "model_transport_failures": sum(r.get("failure_stage") == "model_transport" for r in results),
                               "model_calls": sum(r["model_calls"] for r in results)}
         (output / "results.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -170,7 +192,7 @@ def main():
         lines += ["", json.dumps(payload["metrics"]), "", "Development-set observations; not a heldout/generalization estimate."]
         (output / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
         print(task["task_id"], repeat, item["answer_correct"], flush=True)
-        if client.provider_stop or item.get("failure_stage") == "cancelled":
+        if client.provider_stop or item.get("failure_stage") in ("cancelled", "evaluation_error"):
             break
     print(output)
 

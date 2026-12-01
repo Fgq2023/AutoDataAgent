@@ -216,7 +216,7 @@ class Orchestrator:
         executor = Executor(self.registry, state, self.config, injector, rule_citations=citations)
         from agent.verification.verifier import Verifier  # local: avoid import cycle
 
-        verifier = Verifier(self.registry, self.config.task_contracts)
+        verifier = Verifier(self.registry, self.config.task_contracts, spec.allow_empty)
 
         total_attempts: dict[str, int] = {}
         for event in state.store.all_trace():
@@ -529,12 +529,13 @@ class Orchestrator:
         # classify the failure for the recovery policy
         state.invalidate_step_artifacts(step.step_id)
         error = f"verification failed: {_verdict_error(verdict)}"
+        classification = "checker_error" if any(c.status == "checker_error" for c in verdict.checks) else "verify"
         state.trace(
             "step_attempt_failed",
             {
                 "step_id": step.step_id,
                 "attempt": attempt_no,
-                "classification": "verify",
+                "classification": classification,
                 "error": error,
             },
         )
@@ -545,7 +546,7 @@ class Orchestrator:
             error=error,
             duration_ms=result.duration_ms,
             attempts=attempt_no,
-            classification="verify",
+            classification=classification,
             verdict=verdict,
         )
 

@@ -22,7 +22,7 @@ _PNG_MAGIC = b"\x89PNG"
 
 def check_artifact(art: "Artifact", run_dir: str | Path,
                    expected_kind: str | None,
-                   expected_columns: list[str] | None = None) -> CheckResult:
+                   expected_columns: list[str] | None = None, *, allow_empty=False) -> CheckResult:
     """Run all schema checks for one artifact; a single CheckResult."""
     path = Path(run_dir) / art.path
     label = f"schema:{art.artifact_id}"
@@ -44,7 +44,7 @@ def check_artifact(art: "Artifact", run_dir: str | Path,
             return CheckResult(label, False, f"unreadable csv: {exc}")
         if expected_columns and list(df.columns) != expected_columns:
             details.append(f"expected output columns {expected_columns!r}, got {list(df.columns)!r}")
-        if df.empty:
+        if df.empty and not allow_empty:
             details.append("csv has zero rows")
         meta_rows = art.meta.get("n_rows")
         if meta_rows is not None and int(meta_rows) != int(len(df)):

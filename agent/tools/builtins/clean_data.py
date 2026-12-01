@@ -30,6 +30,11 @@ class CleanDataTool(Tool):
     artifact_args = ["input"]
     semantic_rules = [{"name": "no_row_growth", "input_arg": "input"}]
 
+    def validate_args(self, args):
+        super().validate_args(args)
+        if ("date_column" in args) != ("date_format" in args):
+            raise ValueError("date_column and date_format must be provided together")
+
     def run(self, args: dict[str, Any], ctx: RunContext) -> list[ArtifactSpec]:
         art = args["input"]
         name = str(args.get("name") or f"{art.name}_clean")
@@ -69,8 +74,7 @@ class CleanDataTool(Tool):
             df = df[~invalid]
 
         n_after = int(len(df))
-        if n_after == 0:
-            raise ValueError("cleaning removed every row — refusing to produce an empty artifact")
+        # Whether an empty result is valid is decided by the task-aware verifier.
 
         spec = write_df_artifact(
             ctx.run_dir, name, df,

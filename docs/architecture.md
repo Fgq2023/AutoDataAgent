@@ -1,7 +1,10 @@
 # AutoDataAgent — Architecture
 
-> The authoritative architecture description. `docs/api_contracts.md` holds the
-> interface contracts between the three subtopic modules.
+> Historical v0.1 architecture. For current implementation and remaining work,
+> see `execution-roadmap-2026-11-12.md` and `reliability-progress-2026-11-12.md`.
+> The system now includes live planning, durable resume, Docker Python isolation,
+> joins, TaskSpec and a local Web service. Descriptions of these as future work
+> below belong to the original version, not the current implementation.
 
 ## 1. Positioning
 
