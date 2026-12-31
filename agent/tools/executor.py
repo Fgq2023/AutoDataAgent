@@ -48,12 +48,12 @@ class FailureInjector:
                            ``execution``)
     """
 
-    def __init__(self, spec: str):
+    def __init__(self, spec: str, *, original_tool: str | None = None):
         self.target, _, mode = spec.partition(":")
         self.mode = mode or "transient"
         if self.mode not in ("transient", "permanent"):
             raise ValueError(f"unknown injection mode: {self.mode}")
-        self._armed_tool: str | None = None
+        self._armed_tool = original_tool
 
     def check(self, step_id: str, tool: str, attempt: int) -> tuple[str, str] | None:
         """Return ``(message, classification)`` if this attempt must fail."""
@@ -111,11 +111,21 @@ class Executor:
 
         try:
             tool.validate_args(step.args)
-            resolved, input_ids = self._resolve_args(step, tool)
+            if "name" in tool.input_contract and step.args.get("name") != step.output_name:
+                raise ToolExecutionError("args.name must match output_name", "checker_error")
+            resolved, inputs = self._resolve_args(step, tool)
+            bound = {art.name: art for art in inputs}
+            input_ids = [art.artifact_id for art in inputs]
+
+            def lookup(name: str) -> Artifact:
+                if name not in bound:
+                    raise ToolExecutionError(f"undeclared input {name!r}", "checker_error")
+                return bound[name]
+
             ctx = RunContext(
                 run_dir=str(self.state.run_dir.resolve()),
                 goal=self.state.goal,
-                lookup=self.state.lookup,
+                lookup=lookup,
                 step_summaries=self.state.step_summaries,
                 provenance_lines=self.state.provenance_lines,
                 timeout_s=min(self.config.exec_timeout_s, getattr(self, "remaining_s", self.config.exec_timeout_s)),
@@ -128,6 +138,11 @@ class Executor:
                 ] if step.tool == "report" else [],
             )
             specs = tool.run(resolved, ctx)
+            if len(specs) != 1 or specs[0].name != step.output_name:
+                raise ToolExecutionError(
+                    f"step {step.step_id}: tool must return exactly the declared "
+                    f"output_name {step.output_name!r}", "checker_error",
+                )
             artifacts = self.state.register_artifacts(step, specs, input_ids)
         except ToolExecutionError:
             raise
@@ -147,29 +162,27 @@ class Executor:
         )
 
     # ------------------------------------------------------------------ #
-    def _resolve_args(self, step: Step, tool: "Tool") -> tuple[dict[str, Any], list[str]]:
-        """Replace artifact-name references with live Artifact objects.
-
-        Returns the resolved args plus the ids of all input artifacts
-        (for provenance).
-        """
+    def _resolve_args(self, step: Step, tool: "Tool") -> tuple[dict[str, Any], list[Artifact]]:
+        """Bind only declared inputs to checked versions, preserving argument order."""
         resolved: dict[str, Any] = dict(step.args)
-        input_ids: list[str] = []
+        inputs: list[Artifact] = []
 
         for key in tool.artifact_args:
             if key not in resolved:
                 continue
             value = resolved[key]
-            if isinstance(value, list):
-                arts = [self.state.lookup(v) for v in value]
-                resolved[key] = arts
-                input_ids.extend(a.artifact_id for a in arts)
-            else:
-                art = self.state.lookup(value)
-                resolved[key] = art
-                input_ids.append(art.artifact_id)
+            names = value if isinstance(value, list) else [value]
+            try:
+                arts = [self.state.validate_input(name, step) for name in names]
+            except Exception as exc:
+                raise ToolExecutionError(
+                    f"step {step.step_id}: invalid input binding for {key}: {exc}",
+                    "checker_error",
+                ) from exc
+            inputs.extend(arts)
+            resolved[key] = arts if isinstance(value, list) else arts[0]
 
-        return resolved, input_ids
+        return resolved, inputs
 
 
 def artifact_abs_path(run_dir: str | Path, art: Artifact) -> Path:

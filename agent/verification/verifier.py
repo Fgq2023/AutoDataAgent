@@ -73,10 +73,25 @@ class Verifier:
         # ---- layer 2: semantic -------------------------------------------------
         if "semantic" in step.verify:
             inputs = self._resolved_inputs(step, tool, state)
+            input_ids = [item.artifact_id for item in inputs]
             for aid in result.outputs:
+                # A newly valid retry version may have replaced an input since
+                # execution. Never judge the old output against a different table.
+                record = state.store.provenance(aid)
+                if (record is None or record.step_id != step.step_id or record.tool != step.tool
+                        or record.input_artifact_ids != input_ids):
+                    return Verdict(False, checks + [CheckResult(
+                        f"verification:binding:{aid}", False,
+                        "Output provenance differs from the step and input versions being checked",
+                        "checker_error",
+                    )])
                 art = state.artifact(aid)
                 rules = [rule for rule in tool.semantic_rules
                          if not (art.name in self.allow_empty and rule['name'] == 'row_count_positive')]
+                if step.tool == "join":
+                    rules = [dict(rule, params={k: step.args[k] for k in
+                             ("on", "how", "cardinality", "require_left_match") if k in step.args})
+                             if rule["name"] == "join_key_counts" else rule for rule in rules]
                 checks.extend(run_rules(rules, art, inputs, state.run_dir))
                 if not rules:
                     checks.append(CheckResult('semantic:coverage', False,
@@ -106,7 +121,7 @@ class Verifier:
             if value is None:
                 continue
             if isinstance(value, list):
-                inputs.extend(state.lookup(v) for v in value)
+                inputs.extend(state.validate_input(v, step) for v in value)
             else:
-                inputs.append(state.lookup(value))
+                inputs.append(state.validate_input(value, step))
         return inputs

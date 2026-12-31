@@ -26,20 +26,17 @@ _CHILD_TEMPLATE = dedent(
     import sys
     import traceback
     import json
+    from pathlib import Path
 
     import pandas as pd
+    from table_codec import read_table, table_meta
 
     try:
-        meta = json.loads(sys.argv[4]) if len(sys.argv) > 4 else {}
-        df = pd.read_csv(sys.argv[1], converters={c: str for c in meta.get("string_columns", [])})
-        for column, rows in meta.get("null_cells", {}).items():
-            for row in rows:
-                df.at[row, column] = None
+        with Path(__file__).with_name("schema.json").open(encoding="utf-8") as stream:
+            df = read_table(sys.argv[1], json.load(stream))
         exec(compile(sys.argv[3], "<agent-code>", "exec"), globals())
         result.to_csv(sys.argv[2], index=False)
-        strings = [str(c) for c in result.columns if str(result[c].dtype) in ("object", "str", "string")]
-        metadata = {"string_columns": strings, "null_cells": {
-            c: [i for i, missing in enumerate(result[c].isna()) if missing] for c in strings}}
+        metadata = table_meta(result)
         with open(sys.argv[2] + ".schema.json", "w", encoding="utf-8") as stream:
             json.dump(metadata, stream)
         print("sandbox: ok")
@@ -54,6 +51,15 @@ class SandboxTimeout(Exception):
     """Raised when the child process exceeds its wall-clock budget."""
 
 
+def _prepare_child(directory, input_meta):
+    # Never put a potentially large per-row null mask on the command line.
+    schema = {k: input_meta[k] for k in ("columns", "string_columns", "null_cells")
+              if input_meta and k in input_meta}
+    (directory / "schema.json").write_text(json.dumps(schema), encoding="utf-8")
+    (directory / "main.py").write_text(_CHILD_TEMPLATE, encoding="utf-8")
+    shutil.copyfile(Path(__file__).with_name("table_codec.py"), directory / "table_codec.py")
+
+
 def run_isolated(code: str, input_csv: str | Path, output_csv: str | Path,
                  timeout_s: float, *, backend="subprocess",
                  image="autodataagent-sandbox:local", input_meta=None) -> str:
@@ -66,31 +72,25 @@ def run_isolated(code: str, input_csv: str | Path, output_csv: str | Path,
         return run_docker(code, input_csv, output_csv, timeout_s, image, input_meta)
     if backend != "subprocess":
         raise ValueError("unsupported sandbox backend")
-    script = Path(tempfile.mkdtemp(prefix="ada_sandbox_")) / "_sandbox.py"
-    script.write_text(_CHILD_TEMPLATE, encoding="utf-8")
-
-    argv = [
-        sys.executable,
-        str(script),
-        str(input_csv),
-        str(output_csv),
-        code,
-        json.dumps(input_meta or {}),
-    ]
-    try:
-        proc = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_s,
-            cwd=str(script.parent),
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise SandboxTimeout(
-            f"sandbox exceeded {timeout_s}s timeout: {exc}"
-        ) from exc
+    with tempfile.TemporaryDirectory(prefix="ada_sandbox_") as temp:
+        directory = Path(temp)
+        _prepare_child(directory, input_meta)
+        argv = [sys.executable, "-B", "main.py", str(Path(input_csv).resolve()),
+                str(Path(output_csv).resolve()), code]
+        try:
+            proc = subprocess.run(
+                argv,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_s,
+                cwd=str(directory),
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise SandboxTimeout(
+                f"sandbox exceeded {timeout_s}s timeout: {exc}"
+            ) from exc
 
     if proc.returncode != 0:
         raise RuntimeError(
@@ -109,7 +109,7 @@ def run_docker(code, input_csv, output_csv, timeout_s, image, input_meta=None):
         inputs.mkdir()
         outputs.mkdir()
         shutil.copyfile(input_csv, inputs / "data.csv")
-        (inputs / "main.py").write_text(_CHILD_TEMPLATE, encoding="utf-8")
+        _prepare_child(inputs, input_meta)
         argv = [
             "docker", "run", "--rm", "--name", name, "--pull=never",
             "--network=none", "--read-only", "--cap-drop=ALL",
@@ -120,7 +120,7 @@ def run_docker(code, input_csv, output_csv, timeout_s, image, input_meta=None):
             "--mount", f"type=bind,source={outputs.resolve()},target=/output",
             image, "timeout", "--kill-after=1s", f"{max(0.1, timeout_s - 1)}s",
             "python", "-B", "/input/main.py", "/input/data.csv",
-            "/output/result.csv", code, json.dumps(input_meta or {}),
+            "/output/result.csv", code,
         ]
         try:
             proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout_s)

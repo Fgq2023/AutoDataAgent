@@ -1,0 +1,119 @@
+{
+  "schema": "av2-development-1",
+  "family_order": [
+    "F1",
+    "F2",
+    "T1",
+    "T2",
+    "S1P",
+    "S1G",
+    "S4P",
+    "S4G",
+    "S8P",
+    "S8G"
+  ],
+  "primary": [
+    "F1",
+    "F2",
+    "T1",
+    "T2"
+  ],
+  "synthetic": "secondary only. S1/4/8 million row fact table, P parquet, G gzip CSV customer table.",
+  "edges": {
+    "F1": [
+      0,
+      15,
+      30,
+      60
+    ],
+    "F2": [
+      0,
+      15,
+      30,
+      60
+    ],
+    "T1": [
+      600,
+      1200,
+      1800,
+      3600
+    ],
+    "T2": [
+      10,
+      20,
+      30,
+      60
+    ],
+    "S": [
+      0,
+      15,
+      30,
+      60
+    ]
+  },
+  "min_group": {
+    "T": 1000,
+    "F": 500,
+    "S": 1
+  },
+  "requests": [
+    "N and counts >= each edge for every eligible group",
+    "tail at midpoint E2..E3 >= 50%",
+    "midpoint E1..E2 >= 10%",
+    "midpoint E0..E1 >= 50%",
+    "midpoint E2..E3 >= 5%",
+    "first third E1..E2 >= 20%",
+    "last third E2..E3 >= 15%",
+    "first third E0..E1 >= 60%",
+    "exact at midpoint E1..E2"
+  ],
+  "arms": [
+    "late",
+    "raw",
+    "slice",
+    "cube",
+    "prove_scan",
+    "prove_cube",
+    "adaptive",
+    "batch1",
+    "batch8"
+  ],
+  "online_static": [
+    "late",
+    "raw",
+    "slice",
+    "cube",
+    "prove_scan",
+    "prove_cube"
+  ],
+  "direct": [
+    "late",
+    "raw",
+    "slice",
+    "cube"
+  ],
+  "prefix": [
+    1,
+    2,
+    4,
+    8
+  ],
+  "primary_prefix": [
+    1,
+    8
+  ],
+  "runs": 2,
+  "prefreeze_addition": "late is a proof-free late-materialization control. Cache the narrow join like slice; answer the first new cutoff exactly and build a cube on the second distinct cutoff if the cell budget fits. Include in both baseline sets. Report aggregate and worst comparator macro sensitivities.",
+  "blocks": 5,
+  "seeds": [
+    300117,
+    300231
+  ],
+  "threads": 4,
+  "memory": "2GB",
+  "policy": "Use monotonic bounds from q0 and observed exact counts. Unresolved first follow-up with <=25% of row mass -> compute count for all. Otherwise buy exact group-score cube, unless theoretical cell budget exceeds one quarter of rows and no previous fallback. Always cache. No label, benchmark family, answer, future query or measured runtime input.",
+  "gate": "Two rounds. For both 1 and 8 follow-ups: complete correct deliveries must not decline, wrong releases may not rise, require 100% cell correctness; family-macro end-to-end saving >=10% vs fastest fully correct static online arm (by sum of medians on 4 public families, fixed per round per horizon); additionally show vs fastest direct online and per-family envelope. No wins solely on synthetic count. Batch alternatives know future and are diagnostic.",
+  "savings": 0.1,
+  "unit": "5 randomized interleaved blocks per round, median cumulative charged ns for each family, arm and prefix. Start at raw files. Include source pinning & drift checks, fresh DB setup, parsing, evidence, Q0 initial report, session-private caches, fallbacks and complete JSON serialization. Stop after answer. Record teardown separately; also report follow-up only and teardown sensitivity. Original distribution unpack and offline grade outside. Common hash check before/after round, not per query. No physical I/O inference from file lengths.",
+  "assumptions": "Frozen trusted files. No payment, inference, remote latency, independent holdout or general agent claim. User supplies exact scoring definition, Q0 thresholds and sequential followups. Prepared benchmark is DuckDB analytical executor calling framework snapshot hashing for audit, not a live LLM or web agent."
+}

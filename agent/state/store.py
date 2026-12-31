@@ -17,7 +17,7 @@ from contextlib import contextmanager
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from agent.core.types import Artifact, ProvenanceRecord, Step, StepStatus
 
@@ -72,26 +72,48 @@ class RunStore:
 
     def __init__(self, db_path: str | Path):
         self.db_path = Path(db_path)
+        self._commit_hooks: list[Callable[[], None]] | None = None
         self.conn = sqlite3.connect(str(self.db_path))
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(_SCHEMA)
         self._commit()
 
     def _commit(self):
-        if not getattr(self, "_in_transaction", False):
+        if self._commit_hooks is None:
             self.conn.commit()
+
+    def after_commit(self, callback: Callable[[], None]) -> None:
+        """Publish in-memory changes only after the outermost write commits."""
+        if self._commit_hooks is None:
+            raise RuntimeError("after_commit requires a transaction")
+        self._commit_hooks.append(callback)
 
     @contextmanager
     def transaction(self):
-        if getattr(self, "_in_transaction", False):
-            yield
+        if self._commit_hooks is not None:
+            # An inner rollback must not leave its callbacks on the outer queue.
+            n = len(self._commit_hooks)
+            self.conn.execute("SAVEPOINT nested_write")
+            try:
+                yield
+            except BaseException:
+                del self._commit_hooks[n:]
+                self.conn.execute("ROLLBACK TO nested_write")
+                raise
+            finally:
+                self.conn.execute("RELEASE nested_write")
             return
-        self._in_transaction = True
+        hooks: list[Callable[[], None]] = []
+        self._commit_hooks = hooks
         try:
             with self.conn:
+                if not self.conn.in_transaction:
+                    self.conn.execute("BEGIN IMMEDIATE")
                 yield
         finally:
-            self._in_transaction = False
+            self._commit_hooks = None
+        for callback in hooks:
+            callback()
 
     # -- run ----------------------------------------------------------------
     def insert_run(self, run_id: str, goal: str) -> None:
@@ -116,24 +138,22 @@ class RunStore:
         attempts: int | None = None,
         error: str | None = None,
         duration_ms: int | None = None,
+        tool: str | None = None,
     ) -> None:
-        """Update a step row.  ``None`` args keep their current stored value."""
-        cur_attempts, cur_error, cur_dur = self.conn.execute(
-            "SELECT attempts, error, duration_ms FROM steps WHERE step_id=?",
-            (step_id,),
-        ).fetchone()
-        self.conn.execute(
-            "UPDATE steps SET status=?, attempts=?, error=?, duration_ms=?, updated_at=? "
+        """Errors describe the current state. Past failures remain in the trace."""
+        cursor = self.conn.execute(
+            "UPDATE steps SET status=?, attempts=COALESCE(?,attempts), error=?, "
+            "duration_ms=COALESCE(?,duration_ms), tool=COALESCE(?,tool), updated_at=? "
             "WHERE step_id=?",
             (
                 status.value if isinstance(status, StepStatus) else str(status),
-                cur_attempts if attempts is None else attempts,
-                error if error is not None else cur_error,
-                cur_dur if duration_ms is None else duration_ms,
+                attempts, error, duration_ms, tool,
                 utcnow(),
                 step_id,
             ),
         )
+        if not cursor.rowcount:
+            raise KeyError(f"unknown step_id: {step_id}")
         self._commit()
 
     def step_rows(self) -> list[dict[str, Any]]:

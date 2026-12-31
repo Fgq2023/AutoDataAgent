@@ -18,6 +18,7 @@ class JoinTool(Tool):
     }
     output_contract = {"kind": "dataframe", "columns": "joined columns"}
     artifact_args = ["left", "right"]
+    semantic_rules = [{"name": "join_key_counts"}]
 
     def run(self, args, ctx):
         left = read_df(ctx.run_dir, args["left"])

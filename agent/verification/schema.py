@@ -10,9 +10,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import pandas as pd
-
 from agent.core.types import CheckResult
+from agent.tools.table_codec import read_table
 
 if TYPE_CHECKING:  # pragma: no cover
     from agent.core.types import Artifact
@@ -39,7 +38,7 @@ def check_artifact(art: "Artifact", run_dir: str | Path,
         details.append("output_columns requires a table")
     if art.kind in ("dataframe", "table"):
         try:
-            df = pd.read_csv(path)
+            df = read_table(path, art.meta)
         except Exception as exc:  # noqa: BLE001
             return CheckResult(label, False, f"unreadable csv: {exc}")
         if expected_columns and list(df.columns) != expected_columns:

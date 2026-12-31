@@ -19,11 +19,12 @@ _SUPPORTED = {".csv": "csv", ".xlsx": "xlsx", ".json": "json", ".db": "sqlite", 
 
 def _profile_csv_xlsx(path: Path) -> DataProfile:
     import pandas as pd
+    from agent.tools.table_codec import infer_object_table, read_csv_source
 
     if path.suffix.lower() == ".csv":
-        df = pd.read_csv(path)
+        df = read_csv_source(path)
     else:
-        df = pd.read_excel(path, dtype=object).infer_objects()  # preserve typed Excel text IDs
+        df = infer_object_table(pd.read_excel(path, dtype=object, keep_default_na=False, na_values=[""]))
 
     issues: list[str] = []
     n_missing = int(df.isna().sum().sum())

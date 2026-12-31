@@ -1,0 +1,61 @@
+{
+  "status": "Development pilot only. No formal holdout and no model training.",
+  "seed": 30122026,
+  "base": "4019aa661f8c4541115d2d53c3075dca71ede6ab",
+  "source": "f85c7ac67421714bfe658d008d3524469972d70da1027a16617eb8c52fb80417",
+  "natural": {
+    "first_sql_crlf": "4199e9c16debce2173631301c7ae657449149929215d11fb51e55251ccb15c28",
+    "first_sql": "3df6e5ccc70577670a7ac7f7ca5dee799e4b4cd36afb20f80309fcb787a56754",
+    "questions": "7ae128bedb6a33478a17dc3cf36eea0e17579ae8d4b7ac2ada89e850afcbb7c3",
+    "schema_prompt": "81f2c532cbbad61b93a297189283cbd3e64ad1d46635b5cc781b757ede7246ef",
+    "schema": "c74c70a934fe81fe275f56375a11235b7793e7d3b3d0c1c2b4619486b20abac8",
+    "first_attempts": 24,
+    "min_numeric_errors": 5,
+    "relative_tolerance": 1e-9,
+    "absolute_tolerance": 1e-8,
+    "rule": "Unique key text, identical support to count a numerical error. Missing/extra groups count separately. No retry."
+  },
+  "controlled": {
+    "families": 12,
+    "states": [
+      "clean",
+      "up",
+      "down",
+      "challenge"
+    ],
+    "goals": 2,
+    "first_passes": 1,
+    "warm": 5,
+    "near_tie": [
+      0,
+      0.05,
+      0.1
+    ],
+    "main": 0.05,
+    "min_switch": 4,
+    "min_same_columns": 2,
+    "min_margin": 0.1,
+    "same_columns": [
+      "D01",
+      "D02",
+      "D03",
+      "D04",
+      "D06",
+      "D07",
+      "D08",
+      "D10",
+      "D11"
+    ],
+    "actions": [
+      "keep",
+      "suffix",
+      "local",
+      "full",
+      "direct",
+      "spot",
+      "code",
+      "distance"
+    ],
+    "rule": "One shared history per pair. Correct only if every warm repetition succeeds with exact whole output. Five interleaved warm repetitions, median wall ns, first separately. Use keep/suffix/local/full/direct/spot as primitive actions for switching. Compare primitive clairvoyant cost to best single deployable arm correct on all assigned cells, macro mean of family relative cost savings on common support. Report partial support separately. Additional variant excluding keep. No formal delivery budget. No generalization claim."
+  }
+}

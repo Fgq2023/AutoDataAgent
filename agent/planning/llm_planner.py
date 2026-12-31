@@ -99,74 +99,7 @@ class LLMPlanner(BasePlanner):
     # ------------------------------------------------------------------ #
     @staticmethod
     def _validate(graph: TaskGraph) -> None:
+        from agent.planning.validation import validate_graph
         from agent.tools.base import REGISTRY
 
-        ids = [s.step_id for s in graph.steps]
-        if not ids:
-            raise ValueError("plan has no steps")
-        if len(ids) != len(set(ids)):
-            raise ValueError("duplicate step ids in plan")
-
-        known = set(ids)
-        # pass 1: artifact name -> producer step
-        outputs: dict[str, str] = {}
-        for step in graph.steps:
-            if step.output_name:
-                if step.output_name in outputs:
-                    raise ValueError(f"duplicate output name {step.output_name!r}")
-                outputs[step.output_name] = step.step_id
-        # pass 2: tools, deps, and artifact references
-        for s in graph.steps:
-            if not set(s.verify) <= {"schema", "semantic"}:
-                raise ValueError("unknown verification flag")
-            if s.tool not in REGISTRY:
-                raise ValueError(f"step {s.step_id}: unknown tool {s.tool!r}")
-            for dep in s.depends_on:
-                if dep not in known:
-                    raise ValueError(
-                        f"step {s.step_id}: unknown dependency {dep!r}"
-                    )
-            tool = REGISTRY[s.tool]
-            if s.output_columns and tool.output_contract.get("kind") not in ("table", "dataframe"):
-                raise ValueError(f"step {s.step_id}: output_columns requires a table-producing tool")
-            if s.output_name and "name" in tool.input_contract:
-                name = s.args.get("name")
-                if name and name != s.output_name:
-                    raise ValueError(f"step {s.step_id}: args.name must match output_name")
-                s.args["name"] = s.output_name
-            tool.validate_args(s.args)
-            for key in tool.artifact_args:
-                if key in s.args:
-                    refs = s.args[key]
-                    refs = refs if isinstance(refs, list) else [refs]
-                    for r in refs:
-                        if r not in outputs:
-                            raise ValueError(
-                                f"step {s.step_id}: references artifact "
-                                f"{r!r} that no step produces"
-                            )
-                        if outputs[r] not in s.depends_on:
-                            raise ValueError(
-                                f"step {s.step_id}: references artifact {r!r} "
-                                f"(produced by {outputs[r]!r}) but does not "
-                                f"depend on its producer"
-                            )
-
-        # acyclicity (Kahn)
-        indeg = {i: 0 for i in ids}
-        adj: dict[str, list[str]] = {i: [] for i in ids}
-        for s in graph.steps:
-            for dep in s.depends_on:
-                adj[dep].append(s.step_id)
-                indeg[s.step_id] += 1
-        queue = [i for i in ids if indeg[i] == 0]
-        seen = 0
-        while queue:
-            node = queue.pop()
-            seen += 1
-            for nxt in adj[node]:
-                indeg[nxt] -= 1
-                if indeg[nxt] == 0:
-                    queue.append(nxt)
-        if seen != len(ids):
-            raise ValueError("plan contains a dependency cycle")
+        validate_graph(graph, REGISTRY)

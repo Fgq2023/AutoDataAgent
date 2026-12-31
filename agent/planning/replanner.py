@@ -78,8 +78,8 @@ class FeedbackReplanner(Replanner):
             refs = failed_step.args.get(key, [])
             for ref in refs if isinstance(refs, list) else [refs]:
                 try:
-                    art = state.lookup(ref)
-                except KeyError as exc:
+                    art = state.validate_input(ref, failed_step)
+                except (KeyError, ValueError, OSError) as exc:
                     state.trace("repair_rejected", {"step_id": failed_step.step_id, "error": str(exc)})
                     return None
                 inputs.append({"name": art.name, "meta": art.meta})

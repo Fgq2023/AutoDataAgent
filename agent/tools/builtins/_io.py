@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 import pandas as pd
 
 from agent.tools.base import ArtifactSpec
+from agent.tools.table_codec import TABLE_READER_VERSION, read_table, table_meta
 
 if TYPE_CHECKING:  # pragma: no cover
     from agent.core.types import Artifact
@@ -26,15 +27,6 @@ def read_df(run_dir: str | Path, art: "Artifact") -> pd.DataFrame:
     return read_table(artifact_path(run_dir, art), art.meta)
 
 
-def read_table(path, meta):
-    strings = meta.get("string_columns", [])
-    df = pd.read_csv(path, converters={column: str for column in strings})
-    for column, rows in meta.get("null_cells", {}).items():
-        for row in rows:
-            df.at[row, column] = None
-    return df
-
-
 def output_path(run_dir, name, suffix):
     if not isinstance(name, str) or (not re.fullmatch(r"[\w .-]+", name) or name in (".", "..")):
         raise ValueError("artifact name must be a safe single filename component")
@@ -45,14 +37,7 @@ def output_path(run_dir, name, suffix):
 
 
 def df_meta(df: pd.DataFrame, **extra: Any) -> dict[str, Any]:
-    meta: dict[str, Any] = {
-        "columns": [{"name": str(c), "dtype": str(t)} for c, t in df.dtypes.items()],
-        "n_rows": int(len(df)),
-    }
-    strings = [str(column) for column in df.columns if str(df[column].dtype) in ("object", "str", "string")]
-    meta["string_columns"] = strings
-    meta["null_cells"] = {column: [i for i, missing in enumerate(df[column].isna()) if missing]
-                          for column in strings}
+    meta = table_meta(df)
     meta.update(extra)
     return meta
 

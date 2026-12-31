@@ -13,6 +13,7 @@ import pandas as pd
 from agent.core.types import RunContext
 from agent.tools.base import ArtifactSpec, Tool, register
 from agent.tools.builtins._io import df_meta
+from agent.tools.table_codec import infer_object_table
 
 _FORBIDDEN = re.compile(
     r"\b(insert|update|delete|drop|alter|create|attach|pragma|vacuum|reindex)\b",
@@ -61,7 +62,9 @@ class SqlQueryTool(Tool):
 
         conn = sqlite3.connect(Path(source).resolve().as_uri() + "?mode=ro", uri=True)
         try:
-            df = pd.read_sql_query(query, conn)
+            cursor = conn.execute(query)
+            names = [field[0] for field in cursor.description]
+            df = infer_object_table(pd.DataFrame(cursor.fetchall(), columns=names, dtype=object))
         finally:
             conn.close()
 

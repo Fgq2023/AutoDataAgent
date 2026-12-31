@@ -28,7 +28,8 @@ from __future__ import annotations
 
 import time
 from dataclasses import asdict
-from agent.state import journal
+from agent.state import journal, snapshots
+from agent.planning.validation import validate_graph
 from pathlib import Path
 from agent.core.task_spec import ClarificationRequired, TaskSpec
 from typing import TYPE_CHECKING, Any, Callable
@@ -115,12 +116,18 @@ class Orchestrator:
         citations = spec.rule_citations(self.config.data_root)
         ctx.task_spec = {**spec.to_dict(), "rule_citations": citations}
         ctx.task_contracts = self.config.task_contracts
+        # A separate reference file can affect verification even when excluded
+        # from the planner's selected sources. Pin it without widening tool access.
+        references = {c["artifact"]: str(Path(c["source"]).resolve()) for c in ctx.task_contracts}
+        if not _restored:
+            paths = dict.fromkeys([p.path for p in ctx.profiles] + list(references.values()))
+            inputs = {path: snapshots.source_digest(path) for path in paths}
         state = _restored[0] if _restored else self.state_factory(
             self.config.outputs_root, goal, TaskGraph(goal, []))
         manifest = _restored[1] if _restored else {
             "version": 1, "phase": "planning", "spec": spec.to_dict(), "explicit_spec": explicit_spec,
             "config": asdict(self.config), "plan": state.graph.to_dict(),
-            "inputs": {profile.path: journal.digest(profile.path) for profile in ctx.profiles},
+            "inputs": inputs,
             "elapsed": 0.0, "active_since": time.time(), "model_requests": 0,
             "model_identity": {key: getattr(client, key) for key in
                                ("provider", "base_url", "model", "session_id")
@@ -147,7 +154,15 @@ class Orchestrator:
             client.before_request = reserve_planning_request
             client.on_event = state.trace
         try:
-            graph = _restored[0].graph if _restored else self.planner.plan(goal, ctx)
+            # A planner may cache its TaskGraph. Keep runtime status, changed
+            # parameters and replans local to this run. Preserve flags for validation.
+            if _restored:
+                graph = state.graph
+            else:
+                from agent.core.types import Step
+                template = self.planner.plan(goal, ctx)
+                graph = TaskGraph(template.goal, [Step(**s.to_dict()) for s in template.steps])
+            validate_graph(graph, self.registry)
             from agent.verification.task import validate_plan_contracts
 
             validate_plan_contracts(graph, self.config.task_contracts)
@@ -208,25 +223,32 @@ class Orchestrator:
         )
         state.trace("plan_created", {"steps": graph.to_dict()["steps"]})
 
-        injector = (
-            FailureInjector(self.config.inject_failure)
-            if self.config.inject_failure
-            else None
-        )
+        history = state.store.all_trace()
+        total_attempts: dict[str, int] = {}
+        attempts: dict[str, int] = {}
+        original_tools: dict[str, str] = {}
+        for event in history:
+            payload = event["payload"]
+            if event["event"] == "step_attempt":
+                sid = payload["step_id"]
+                total_attempts[sid] = total_attempts.get(sid, 0) + 1
+                attempts[sid] = attempts.get(sid, 0) + 1
+                original_tools.setdefault(sid, payload["tool"])
+            elif event["event"] in ("replan", "parameter_repair"):
+                attempts[payload["step_id"]] = 0
+        injector = None
+        if self.config.inject_failure:
+            target = self.config.inject_failure.partition(":")[0]
+            injector = FailureInjector(self.config.inject_failure, original_tool=original_tools.get(target))
         executor = Executor(self.registry, state, self.config, injector, rule_citations=citations)
         from agent.verification.verifier import Verifier  # local: avoid import cycle
 
         verifier = Verifier(self.registry, self.config.task_contracts, spec.allow_empty)
 
-        total_attempts: dict[str, int] = {}
-        for event in state.store.all_trace():
-            if event["event"] == "step_attempt":
-                sid = event["payload"]["step_id"]
-                total_attempts[sid] = total_attempts.get(sid, 0) + 1
-        attempts = dict(total_attempts)
-        had_failure: set[str] = set()  # steps rescued by retry / replan
-        n_retries = sum(event["event"] == "retry_started" for event in state.store.all_trace())
-        n_replans = sum(event["event"] == "replan_started" for event in state.store.all_trace())
+        had_failure = {e["payload"]["step_id"] for e in history
+                       if e["event"] == "step_attempt_failed"}
+        n_retries = sum(event["event"] == "retry_started" for event in history)
+        n_replans = sum(event["event"] == "replan_started" for event in history)
         elapsed_before = manifest["elapsed"] if _restored else 0.0
         manifest["active_since"] = time.time()
         journal.save(state, manifest)
@@ -236,6 +258,28 @@ class Orchestrator:
             manifest["elapsed"] = elapsed_before + time.perf_counter() - t0
             manifest["active_since"] = time.time()
             journal.save(state, manifest)
+
+        def check_inputs(step=None):
+            pinned = manifest["inputs"]
+            try:
+                if step is not None:
+                    paths = set()
+                    if "source" in self.registry[step.tool].input_contract:
+                        paths.add(str(Path(step.args["source"]).resolve()))
+                    if step.output_name in references:
+                        paths.add(references[step.output_name])
+                    if paths - pinned.keys():
+                        raise ValueError("input changed: untracked tool or verification source")
+                    pinned = {p: pinned[p] for p in paths}
+                snapshots.check_inputs(pinned)
+            except ValueError:
+                # Restoring the original bytes later cannot certify a checkpoint
+                # computed during this run. Record the rejection before unwinding.
+                manifest["phase"] = "input_changed"
+                persist()
+                state.trace("run_stopped", {"reason": "input_changed"})
+                raise
+
         stop_reason = None
 
         clients = {c for c in (client, getattr(self.replanner, "client", None)) if c is not None}
@@ -282,21 +326,35 @@ class Orchestrator:
                         stop_reason = "max_attempts"
                     if stop_reason:
                         break
+                    check_inputs(step)
                     attempts[step.step_id] = attempts.get(step.step_id, 0) + 1
                     attempt_no = attempts[step.step_id]
                     total_attempts[step.step_id] = total_attempts.get(step.step_id, 0) + 1
+                    attempt_id = sum(total_attempts.values())
+                    identity = {"step_id": step.step_id, "tool": step.tool,
+                                "attempt": total_attempts[step.step_id],
+                                "local_attempt": attempt_no, "attempt_id": attempt_id,
+                                "replans_so_far": n_replans}
                     state.trace(
                         "step_attempt",
-                        {"step_id": step.step_id, "tool": step.tool, "attempt": attempt_no},
+                        identity,
                     )
 
                     persist()
                     executor.remaining_s = max(0.001, self.config.run_timeout_s -
                                                elapsed_before - (time.perf_counter() - t0))
-                    result = self._attempt(
-                        step, attempt_no, executor, verifier, state, graph
-                    )
+                    state.current_attempt_id = attempt_id
+                    attempt_start = time.perf_counter_ns()
+                    try:
+                        result = self._attempt(
+                            step, total_attempts[step.step_id], executor, verifier, state, graph
+                        )
+                    finally:
+                        state.trace("attempt_cost", {**identity,
+                                    "elapsed_ns": time.perf_counter_ns() - attempt_start})
+                        state.current_attempt_id = None
 
+                    check_inputs(step)
                     if result.status == StepStatus.SUCCEEDED:
                         result.attempts = total_attempts[step.step_id]
                         final_status = (
@@ -318,7 +376,7 @@ class Orchestrator:
                     action = state.decide_recovery(
                         step.step_id, result.classification, attempt_no
                     )
-                    feedback = {"step_id": step.step_id, "tool": step.tool,
+                    feedback = {"step_id": step.step_id, "tool": step.tool, "attempt_id": attempt_id,
                                 "classification": result.classification,
                                 "error": result.error,
                                 "attempts": total_attempts[step.step_id],
@@ -350,6 +408,12 @@ class Orchestrator:
                         if new_graph is not None:
                             if new_graph is not graph:
                                 raise ValueError("local repair must preserve the existing task graph")
+                            validate_graph(graph, self.registry)
+                            validate_plan_contracts(graph, self.config.task_contracts)
+                            for candidate in graph.steps:
+                                if "source" in self.registry[candidate.tool].input_contract:
+                                    if Path(candidate.args["source"]).resolve() not in allowed_sources:
+                                        raise ValueError("replan source outside TaskSpec")
                             persist()
                             attempts[step.step_id] = 0  # fresh start, new tool
                             break  # back to the outer loop (next_ready again)
@@ -384,7 +448,10 @@ class Orchestrator:
                         state.mark(step.step_id, StepStatus.SKIPPED, error=stop_reason)
                         graph.mark(step.step_id, StepStatus.SKIPPED)
 
+            check_inputs()
+            state.validate_checkpoints(self.registry)
             summary = self._summarize(goal, state, graph, t0, n_retries, n_replans)
+            summary.duration_ms += int(elapsed_before * 1000)
             state.trace(
                 "run_finished",
                 {
@@ -437,21 +504,23 @@ class Orchestrator:
             manifest = journal.load(store)
             if manifest.get("version") != 1:
                 raise ValueError("unsupported resume version")
+            if manifest.get("phase") == "input_changed":
+                raise ValueError("input changed during execution; start a new run")
             if manifest.get("phase", "execution") != "execution":
                 raise ValueError("initial planning incomplete; inspect trace and start a new run")
-            for path, expected in manifest["inputs"].items():
-                if not Path(path).is_file() or journal.digest(path) != expected:
-                    raise ValueError(f"input changed: {path}")
+            for contract in manifest["config"].get("task_contracts", []):
+                if str(Path(contract["source"]).resolve()) not in manifest["inputs"]:
+                    raise ValueError("input changed: untracked verification source")
+            snapshots.check_inputs(manifest["inputs"])
             plan = manifest["plan"]
             graph = TaskGraph(plan["goal"], [Step.from_dict(step) for step in plan["steps"]])
+            validate_graph(graph, self.registry)
             meta = store.conn.execute("SELECT * FROM runs").fetchone()
             state = StateManager(run_dir, store, meta["run_id"], meta["goal"], graph)
+            state.validate_checkpoints(self.registry)
             for row in store.step_rows():
                 status = StepStatus(row["status"])
                 if status in (StepStatus.SUCCEEDED, StepStatus.RECOVERED):
-                    for art in store.artifacts_of_step(row["step_id"], valid_only=True):
-                        if not (run_dir / art.path).is_file() or journal.digest(run_dir / art.path) != art.meta.get("sha256"):
-                            raise ValueError(f"artifact changed: {art.name}")
                     graph.mark(row["step_id"], status)
             with store.transaction():
                 for row in store.step_rows():
@@ -493,6 +562,8 @@ class Orchestrator:
         """One attempt: execute + verify, returning a SUCCEEDED (with verdict)
         or FAILED (with classification) StepResult."""
 
+        attempt_id = getattr(state, "current_attempt_id", None)
+        started = time.perf_counter_ns()
         try:
             result = executor.execute(step, attempt_no)
         except ToolExecutionError as exc:
@@ -501,6 +572,7 @@ class Orchestrator:
                 {
                     "step_id": step.step_id,
                     "attempt": attempt_no,
+                    "attempt_id": attempt_id,
                     "classification": exc.classification,
                     "error": str(exc),
                 },
@@ -510,15 +582,17 @@ class Orchestrator:
                 status=StepStatus.FAILED,
                 outputs=[],
                 error=str(exc),
-                duration_ms=0,
+                duration_ms=(time.perf_counter_ns() - started) // 1_000_000,
                 attempts=attempt_no,
                 classification=exc.classification,
             )
 
+        verify_start = time.perf_counter_ns()
         verdict = verifier.verify(step, result, state)
         state.trace(
             "verification",
-            {"step_id": step.step_id, "attempt": attempt_no, **verdict.to_dict()},
+            {"step_id": step.step_id, "attempt": attempt_no, "attempt_id": attempt_id,
+             "verification_ns": time.perf_counter_ns() - verify_start, **verdict.to_dict()},
         )
 
         if verdict.ok:
@@ -535,6 +609,7 @@ class Orchestrator:
             {
                 "step_id": step.step_id,
                 "attempt": attempt_no,
+                "attempt_id": attempt_id,
                 "classification": classification,
                 "error": error,
             },

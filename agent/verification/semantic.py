@@ -14,13 +14,14 @@ from typing import TYPE_CHECKING, Any
 import pandas as pd
 
 from agent.core.types import CheckResult
+from agent.tools.table_codec import read_table
 
 if TYPE_CHECKING:  # pragma: no cover
     from agent.core.types import Artifact
 
 
 def _load(run_dir: str | Path, art: "Artifact") -> pd.DataFrame:
-    return pd.read_csv(Path(run_dir) / art.path)
+    return read_table(Path(run_dir) / art.path, art.meta)
 
 
 # --------------------------------------------------------------------------- #
@@ -86,7 +87,31 @@ def figure_nonempty(out: "Artifact", inputs: list["Artifact"],
     return CheckResult(label, ok, f"{size} bytes")
 
 
+def join_key_counts(out, inputs, params, run_dir):
+    """Check the key multiset independently of pandas.merge, not payload values."""
+    from collections import Counter
+    label = f"semantic:join_key_counts:{out.artifact_id}"
+    if len(inputs) != 2:
+        return CheckResult(label, False, "expected two input versions", "checker_error")
+    key, how, cardinality = params["on"], params["how"], params["cardinality"]
+    vectors = [_load(run_dir, art)[key] for art in [*inputs, out]]
+    if any(v.isna().any() for v in vectors):
+        return CheckResult(label, False, "null join key")
+    left, right, actual = map(Counter, vectors)
+    if how not in ("inner", "left") or cardinality not in ("one_to_one", "one_to_many", "many_to_one"):
+        return CheckResult(label, False, "unsupported join contract", "checker_error")
+    if ((cardinality != "many_to_one" and max(left.values(), default=0) > 1)
+            or (cardinality != "one_to_many" and max(right.values(), default=0) > 1)):
+        return CheckResult(label, False, "input key cardinality violated")
+    if params.get("require_left_match") and left.keys() - right.keys():
+        return CheckResult(label, False, "missing required right key")
+    expected = {k: n * (right[k] or 1) for k, n in left.items() if k in right or how == "left"}
+    return CheckResult(label, dict(actual) == expected,
+                       f"key multiplicities only, observed={sum(actual.values())}, expected={sum(expected.values())}")
+
+
 RULES = {
+    "join_key_counts": join_key_counts,
     "row_count_positive": row_count_positive,
     "no_row_growth": no_row_growth,
     "non_negative": non_negative,
